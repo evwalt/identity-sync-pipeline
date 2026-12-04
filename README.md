@@ -50,6 +50,6 @@ identities at wrong version: 0 of 2000
 
 Throughput is deliberately unoptimized: one transaction and one synchronous offset commit per event. Batching commits and running a consumer per partition are the obvious next steps.
 
-## Not built
+## Roadmap
 
-No metrics, tracing, or SLO alerting yet (failures are logged and dead-lettered). No schema registry; events are JSON. Single broker, no auth.
+Metrics, tracing, and SLO alerting on top of the current logging and dead-letter handling; a schema registry for the JSON events; and a multi-broker cluster with authentication.
