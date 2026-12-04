@@ -1,30 +1,30 @@
-# identity-sync-pipeline
+# Identity Sync Pipeline
 
-Syncs non-human identity changes (service accounts, API keys, OAuth apps, AI agents) from third-party integrations through Kafka into Postgres, and answers "what can this identity access?" over gRPC.
+Identity Sync Pipeline synchronizes access changes for service accounts, API keys, OAuth apps, and AI agents from third-party integrations. It exposes each non-human identity's current access over gRPC.
 
-The point of the project is correctness when the transport is at-least-once and out of order:
+## Overview
 
-- **Duplicates are harmless.** Every event ID is recorded in `processed_events` in the same transaction that applies it, so a redelivered event is a no-op.
-- **Late events can't roll access backwards.** Each event carries the identity's source version. An event older than the stored version is recorded as `stale` and not applied, so a delayed "grant admin" can't overwrite a newer "read only".
-- **Per-identity ordering.** Events are keyed by identity ID, so one identity's events land on one partition, and the identity row is locked (`SELECT ... FOR UPDATE`) while an event applies.
-- **Retryable vs. permanent failures.** Database errors that can clear on their own (lost connection, serialization failure, deadlock) retry with exponential backoff. Events that can never apply (bad JSON, unknown kind or op) go straight to a dead-letter topic with the reason, detail, and source offset in headers. Retries that run out also go to the dead-letter topic.
-- **Offsets move only after a final outcome.** Auto-commit is off. The offset is committed after the event is applied, skipped, or durably written to the dead-letter topic, so a crash means redelivery, not loss.
+The pipeline keeps access state correct under at-least-once delivery, including when events arrive more than once or out of source order.
 
-## Layout
+## Architecture
 
-| Path | What |
-|---|---|
-| `src/idsync/events.py` | Event schema and validation (`InvalidEvent` = permanent failure) |
-| `src/idsync/store.py` | Postgres apply logic: dedupe, version check, full entitlement replace |
-| `src/idsync/consumer.py` | Kafka consumer loop, retries with backoff, dead-letter topic |
-| `src/idsync/server.py` | gRPC `AccessService.GetAccess` |
-| `proto/access.proto` | gRPC contract |
-| `scripts/dev_up.sh` | Local Postgres + single-node Kafka (KRaft, no ZooKeeper, no Docker) |
-| `scripts/bench.py` | Throughput and correctness run with duplicates and late events |
+The Kafka consumer applies integration events to Postgres. Clients query the resulting access state through `AccessService.GetAccess`.
 
-## Run it
+## Design decisions
 
-Needs Python 3.11+, a JDK 17+, Postgres binaries on `PATH`, and an extracted [Apache Kafka 3.9](https://kafka.apache.org/downloads) release.
+- **Transactional deduplication.** The consumer records each event ID in `processed_events` in the same transaction that applies the event. Redelivery is a no-op.
+- **Source version checks.** Each event carries the identity's source version. The consumer records events older than the stored version as `stale` and skips them, preventing a delayed admin grant from overwriting newer read-only access.
+- **Per-identity ordering.** Kafka events are keyed by identity ID, so all events for an identity go to the same partition. The consumer locks the identity row with `SELECT ... FOR UPDATE` while applying the event.
+- **Retries and dead-letter handling.** The consumer retries transient database failures such as lost connections, serialization failures, and deadlocks with exponential backoff. It sends permanent failures such as malformed JSON or an unknown event kind or operation directly to the dead-letter topic, with the reason, detail, and source offset in the headers. Events that exhaust their retries also go to the dead-letter topic.
+- **Offset commits after a final outcome.** Auto-commit is disabled. The consumer commits the offset after it applies an event, skips it, or durably writes it to the dead-letter topic. A crash before the commit causes redelivery.
+
+## Getting started
+
+### Prerequisites
+
+Install Python 3.11+, a JDK 17+, and Postgres binaries on `PATH`, and extract an [Apache Kafka 3.9](https://kafka.apache.org/downloads) release.
+
+### Install, run, and test
 
 ```sh
 python -m venv .venv && .venv/bin/pip install -e ".[dev]"
@@ -35,11 +35,11 @@ KAFKA_HOME=/path/to/kafka_2.13-3.9.1 scripts/dev_up.sh
 scripts/dev_down.sh
 ```
 
-Tests run against the real broker and database: unit tests for validation and the store, plus an end-to-end test that produces duplicates, a late event, and two poison messages, consumes them, checks the dead-letter topic, and queries the result over gRPC.
+The test suite covers event validation and storage with unit tests and exercises the real Kafka broker and Postgres database. The end-to-end test produces and consumes duplicates, a late event, and two poison messages, then checks the dead-letter topic and queries the result over gRPC.
 
 ## Results
 
-`scripts/bench.py` on a 2017 Intel i5 MacBook, single consumer, 6 partitions:
+The following `scripts/bench.py` results were measured on a 2017 Intel i5 MacBook with a single consumer and 6 partitions.
 
 ```
 events: 20000 (redelivered 1949, late 1771)
@@ -48,8 +48,23 @@ consumed 20000 in 53.6s = 373 events/s (single consumer)
 identities at wrong version: 0 of 2000
 ```
 
-Throughput is deliberately unoptimized: one transaction and one synchronous offset commit per event. Batching commits and running a consumer per partition are the obvious next steps.
+This benchmark uses one transaction and one synchronous offset commit per event.
 
 ## Roadmap
 
-Metrics, tracing, and SLO alerting on top of the current logging and dead-letter handling; a schema registry for the JSON events; and a multi-broker cluster with authentication.
+- Batch commits and run one consumer per partition to improve throughput.
+- Add metrics, tracing, and SLO alerting to the existing logging and dead-letter handling.
+- Introduce a schema registry for JSON events.
+- Run an authenticated, multi-broker Kafka cluster.
+
+## Repository structure
+
+| Path | What |
+|---|---|
+| `src/idsync/events.py` | Event schema and validation (`InvalidEvent` = permanent failure) |
+| `src/idsync/store.py` | Postgres apply logic: dedupe, version check, full entitlement replace |
+| `src/idsync/consumer.py` | Kafka consumer loop, retries with backoff, dead-letter topic |
+| `src/idsync/server.py` | gRPC `AccessService.GetAccess` |
+| `proto/access.proto` | gRPC contract |
+| `scripts/dev_up.sh` | Local Postgres + single-node Kafka (KRaft, no ZooKeeper, no Docker) |
+| `scripts/bench.py` | Throughput and correctness run with duplicates and late events |
