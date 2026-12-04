@@ -10,7 +10,7 @@ The pipeline keeps access state correct under at-least-once delivery, including 
 
 The Kafka consumer applies integration events to Postgres. Clients query the resulting access state through `AccessService.GetAccess`.
 
-## Design decisions
+## Design Decisions
 
 - **Transactional deduplication.** The consumer records each event ID in `processed_events` in the same transaction that applies the event. Redelivery is a no-op.
 - **Source version checks.** Each event carries the identity's source version. The consumer records events older than the stored version as `stale` and skips them, preventing a delayed admin grant from overwriting newer read-only access.
@@ -18,13 +18,13 @@ The Kafka consumer applies integration events to Postgres. Clients query the res
 - **Retries and dead-letter handling.** The consumer retries transient database failures such as lost connections, serialization failures, and deadlocks with exponential backoff. It sends permanent failures such as malformed JSON or an unknown event kind or operation directly to the dead-letter topic, with the reason, detail, and source offset in the headers. Events that exhaust their retries also go to the dead-letter topic.
 - **Offset commits after a final outcome.** Auto-commit is disabled. The consumer commits the offset after it applies an event, skips it, or durably writes it to the dead-letter topic. A crash before the commit causes redelivery.
 
-## Getting started
+## Getting Started
 
 ### Prerequisites
 
 Install Python 3.11+, a JDK 17+, and Postgres binaries on `PATH`, and extract an [Apache Kafka 3.9](https://kafka.apache.org/downloads) release.
 
-### Install, run, and test
+### Install, Run, and Test
 
 ```sh
 python -m venv .venv && .venv/bin/pip install -e ".[dev]"
@@ -57,7 +57,7 @@ This benchmark uses one transaction and one synchronous offset commit per event.
 - Introduce a schema registry for JSON events.
 - Run an authenticated, multi-broker Kafka cluster.
 
-## Repository structure
+## Repository Structure
 
 | Path | What |
 |---|---|
